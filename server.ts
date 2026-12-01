@@ -211,7 +211,7 @@ export async function startServer() {
   const PORT = config.port;
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[HOMEHUB] Production server running on http://0.0.0.0:${PORT} in [${config.nodeEnv}] mode`);
+    console.log(`[HOMEHUB] Server running on http://localhost:${PORT} (bound to 0.0.0.0:${PORT}) in [${config.nodeEnv}] mode`);
     cronService.start();
   });
 

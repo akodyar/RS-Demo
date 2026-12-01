@@ -2067,3 +2067,532 @@ export type PointsPurchaseOrder = typeof pointsPurchaseOrders.$inferSelect;
 
 export const SUPPORTED_CURRENCIES = ['IQD', 'USD'] as const;
 export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number];
+
+// ==========================================
+// FEES CENTER SUBSYSTEM AUTHORITATIVE SCHEMAS
+// ==========================================
+
+// A. Fee Configuration
+export const feeTypes = pgTable('fee_types', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  code: text('code').notNull().unique(), // PLATFORM_COMMISSION, AGENT_COMMISSION, MANAGEMENT_FEE, CONTRACT_PROCESSING_FEE, RENT, ELECTRICITY, WATER, SECURITY, MAINTENANCE, LATE_PAYMENT_PENALTY, DEPOSIT, REFUNDABLE_CHARGE
+  name: text('name').notNull(),
+  description: text('description'),
+  classification: text('classification').notNull(), // REVENUE, PASS_THROUGH, LIABILITY, DEPOSIT, PENALTY, REFUNDABLE_CHARGE
+  defaultCurrency: text('default_currency').default('USD').notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  check('fee_types_classification_check', sql`${t.classification} IN ('REVENUE', 'PASS_THROUGH', 'LIABILITY', 'DEPOSIT', 'PENALTY', 'REFUNDABLE_CHARGE')`),
+  index('fee_types_code_idx').on(t.code),
+]);
+
+export const feePolicies = pgTable('fee_policies', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description'),
+  feeTypeId: text('fee_type_id').references(() => feeTypes.id).notNull(),
+  activeVersionNumber: integer('active_version_number').default(1).notNull(),
+  status: text('status').default('ACTIVE').notNull(), // ACTIVE, INACTIVE, ARCHIVED
+  minRate: decimal('min_rate'),
+  defaultRate: decimal('default_rate'),
+  maxRate: decimal('max_rate'),
+  minAmount: decimal('min_amount'),
+  maxAmount: decimal('max_amount'),
+  allowNegotiation: boolean('allow_negotiation').default(false).notNull(),
+  allowExceptions: boolean('allow_exceptions').default(false).notNull(),
+  createdBy: text('created_by').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_policies_fee_type_idx').on(t.feeTypeId),
+  index('fee_policies_status_idx').on(t.status),
+]);
+
+export const feePolicyVersions = pgTable('fee_policy_versions', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  policyId: text('policy_id').references(() => feePolicies.id, { onDelete: 'cascade' }).notNull(),
+  versionNumber: integer('version_number').notNull(),
+  calculationMethod: text('calculation_method').notNull(), // PERCENTAGE, FIXED, TIERED, CAPPED_PERCENTAGE, CONTROLLED_FORMULA
+  calculationBase: text('calculation_base').notNull(), // MONTHLY_RENT, ANNUAL_RENT, TOTAL_CONTRACT_VALUE, FIRST_MONTH_RENT, COLLECTED_AMOUNT, OUTSTANDING_AMOUNT, UTILITY_AMOUNT, FIXED_AMOUNT
+  frequency: text('frequency').default('ONCE').notNull(), // ONCE, MONTHLY, PER_PAYMENT, PER_INSTALLMENT
+  rate: decimal('rate'),
+  fixedAmount: decimal('fixed_amount'),
+  minAmount: decimal('min_amount'),
+  capAmount: decimal('cap_amount'),
+  tiersConfig: jsonb('tiers_config').$type<Array<{ minAmount: number; maxAmount: number | null; rate?: number; fixedAmount?: number }>>(),
+  formulaExpression: text('formula_expression'),
+  currency: text('currency').default('USD').notNull(),
+  roundingMethod: text('rounding_method').default('HALF_UP').notNull(), // HALF_UP, FLOOR, CEIL, BANKERS
+  defaultPayerAllocations: jsonb('default_payer_allocations').$type<Array<{ partyType: 'OWNER' | 'TENANT' | 'AGENT'; allocationType: 'PERCENTAGE' | 'FIXED'; value: number }>>(),
+  beneficiaryType: text('beneficiary_type').default('PLATFORM').notNull(), // PLATFORM, AGENT, OWNER, UTILITY_PROVIDER, VENDOR
+  effectiveFrom: timestamp('effective_from').defaultNow().notNull(),
+  effectiveTo: timestamp('effective_to'),
+  notes: text('notes'),
+  createdBy: text('created_by').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex('fee_policy_versions_policy_ver_unique').on(t.policyId, t.versionNumber),
+  check('fee_policy_versions_method_check', sql`${t.calculationMethod} IN ('PERCENTAGE', 'FIXED', 'TIERED', 'CAPPED_PERCENTAGE', 'CONTROLLED_FORMULA')`),
+  check('fee_policy_versions_base_check', sql`${t.calculationBase} IN ('MONTHLY_RENT', 'ANNUAL_RENT', 'TOTAL_CONTRACT_VALUE', 'FIRST_MONTH_RENT', 'COLLECTED_AMOUNT', 'OUTSTANDING_AMOUNT', 'UTILITY_AMOUNT', 'FIXED_AMOUNT')`),
+  check('fee_policy_versions_freq_check', sql`${t.frequency} IN ('ONCE', 'MONTHLY', 'PER_PAYMENT', 'PER_INSTALLMENT')`),
+]);
+
+export const feePolicyConditions = pgTable('fee_policy_conditions', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  policyVersionId: text('policy_version_id').references(() => feePolicyVersions.id, { onDelete: 'cascade' }).notNull(),
+  field: text('field').notNull(), // operatingModel, propertyType, city, contractMonths, rentAmount
+  operator: text('operator').notNull(), // EQ, NEQ, GT, GTE, LT, LTE, IN
+  value: jsonb('value').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_policy_conditions_ver_idx').on(t.policyVersionId),
+]);
+
+// B. Negotiations and Contractual Terms
+export const feeNegotiations = pgTable('fee_negotiations', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  dealId: text('deal_id').notNull(),
+  leaseId: text('lease_id').references(() => leases.id),
+  propertyId: text('property_id').references(() => properties.id).notNull(),
+  feeTypeId: text('fee_type_id').references(() => feeTypes.id).notNull(),
+  policyId: text('policy_id').references(() => feePolicies.id),
+  agentUserId: text('agent_user_id').references(() => users.id).notNull(),
+  ownerUserId: text('owner_user_id').references(() => users.id),
+  companyId: text('company_id').references(() => organizations.id),
+  status: text('status').default('PENDING').notNull(), // PENDING, COUNTER_OFFERED, ACCEPTED, REJECTED, EXPIRED, CANCELLED, EXCEPTION_REQUIRED
+  currentOfferId: text('current_offer_id'),
+  requiresExceptionApproval: boolean('requires_exception_approval').default(false).notNull(),
+  exceptionReason: text('exception_reason'),
+  exceptionApprovedBy: text('exception_approved_by').references(() => users.id),
+  exceptionApprovedAt: timestamp('exception_approved_at'),
+  expiresAt: timestamp('expires_at'),
+  lockedAt: timestamp('locked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  check('fee_negotiations_status_check', sql`${t.status} IN ('PENDING', 'COUNTER_OFFERED', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CANCELLED', 'EXCEPTION_REQUIRED')`),
+  index('fee_negotiations_deal_idx').on(t.dealId),
+  index('fee_negotiations_lease_idx').on(t.leaseId),
+  index('fee_negotiations_property_idx').on(t.propertyId),
+  index('fee_negotiations_agent_idx').on(t.agentUserId),
+]);
+
+export const feeNegotiationOffers = pgTable('fee_negotiation_offers', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  negotiationId: text('negotiation_id').references(() => feeNegotiations.id, { onDelete: 'cascade' }).notNull(),
+  proposerUserId: text('proposer_user_id').references(() => users.id).notNull(),
+  proposerRole: text('proposer_role').notNull(), // AGENT, OWNER, AGENCY, ADMIN
+  calculationMethod: text('calculation_method').default('PERCENTAGE').notNull(),
+  calculationBase: text('calculation_base').default('MONTHLY_RENT').notNull(),
+  proposedRate: decimal('proposed_rate'),
+  proposedFixedAmount: decimal('proposed_fixed_amount'),
+  capAmount: decimal('cap_amount'),
+  tiersConfig: jsonb('tiers_config'),
+  formulaExpression: text('formula_expression'),
+  frequency: text('frequency').default('ONCE').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  payerAllocations: jsonb('payer_allocations').$type<Array<{ partyType: 'OWNER' | 'TENANT' | 'AGENT'; partyId?: string; allocationType: 'PERCENTAGE' | 'FIXED'; value: number }>>().notNull(),
+  notes: text('notes'),
+  status: text('status').default('PROPOSED').notNull(), // PROPOSED, COUNTERED, ACCEPTED, REJECTED, SUPERSEDED
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_neg_offers_neg_idx').on(t.negotiationId),
+]);
+
+export const feeNegotiationResponses = pgTable('fee_negotiation_responses', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  negotiationId: text('negotiation_id').references(() => feeNegotiations.id, { onDelete: 'cascade' }).notNull(),
+  offerId: text('offer_id').references(() => feeNegotiationOffers.id, { onDelete: 'cascade' }).notNull(),
+  responderUserId: text('responder_user_id').references(() => users.id).notNull(),
+  responderRole: text('responder_role').notNull(), // OWNER, AGENCY, AGENT, ADMIN
+  action: text('action').notNull(), // ACCEPT, REJECT, COUNTER_OFFER, APPROVE_EXCEPTION, REJECT_EXCEPTION
+  counterOfferId: text('counter_offer_id'),
+  reason: text('reason'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_neg_responses_neg_idx').on(t.negotiationId),
+]);
+
+export const dealFeeTerms = pgTable('deal_fee_terms', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  dealId: text('deal_id').notNull(),
+  leaseId: text('lease_id').references(() => leases.id),
+  propertyId: text('property_id').references(() => properties.id).notNull(),
+  feeTypeId: text('fee_type_id').references(() => feeTypes.id).notNull(),
+  policyId: text('policy_id').references(() => feePolicies.id),
+  policyVersionId: text('policy_version_id').references(() => feePolicyVersions.id),
+  negotiationId: text('negotiation_id').references(() => feeNegotiations.id),
+  calculationMethod: text('calculation_method').notNull(), // PERCENTAGE, FIXED, TIERED, CAPPED_PERCENTAGE, CONTROLLED_FORMULA
+  calculationBase: text('calculation_base').notNull(), // MONTHLY_RENT, ANNUAL_RENT, TOTAL_CONTRACT_VALUE, FIRST_MONTH_RENT, COLLECTED_AMOUNT, OUTSTANDING_AMOUNT, UTILITY_AMOUNT, FIXED_AMOUNT
+  rate: decimal('rate'),
+  fixedAmount: decimal('fixed_amount'),
+  tiersConfig: jsonb('tiers_config'),
+  capAmount: decimal('cap_amount'),
+  formulaExpression: text('formula_expression'),
+  frequency: text('frequency').default('ONCE').notNull(), // ONCE, MONTHLY, PER_PAYMENT, PER_INSTALLMENT
+  currency: text('currency').default('USD').notNull(),
+  roundingMethod: text('rounding_method').default('HALF_UP').notNull(),
+  agreedPayerType: text('agreed_payer_type').default('OWNER').notNull(), // OWNER, TENANT, AGENT, SHARED
+  beneficiaryType: text('beneficiary_type').default('PLATFORM').notNull(), // PLATFORM, AGENT, OWNER, UTILITY_PROVIDER, VENDOR
+  beneficiaryUserId: text('beneficiary_user_id').references(() => users.id),
+  beneficiaryOrganizationId: text('beneficiary_organization_id').references(() => organizations.id),
+  authorizedCollectors: jsonb('authorized_collectors').$type<string[]>().default(['PLATFORM', 'AGENT']).notNull(),
+  status: text('status').default('AGREED').notNull(), // DRAFT, AGREED, LOCKED, AMENDED, SUPERSEDED
+  calculationSnapshot: jsonb('calculation_snapshot').$type<Record<string, any>>(),
+  lockedAt: timestamp('locked_at'),
+  lockedBy: text('locked_by').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  check('deal_fee_terms_status_check', sql`${t.status} IN ('DRAFT', 'AGREED', 'LOCKED', 'AMENDED', 'SUPERSEDED')`),
+  index('deal_fee_terms_deal_idx').on(t.dealId),
+  index('deal_fee_terms_lease_idx').on(t.leaseId),
+  index('deal_fee_terms_property_idx').on(t.propertyId),
+]);
+
+export const dealFeeAllocations = pgTable('deal_fee_allocations', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  dealFeeTermId: text('deal_fee_term_id').references(() => dealFeeTerms.id, { onDelete: 'cascade' }).notNull(),
+  payerPartyType: text('payer_party_type').notNull(), // OWNER, TENANT, AGENT
+  payerUserId: text('payer_user_id').references(() => users.id),
+  payerOrganizationId: text('payer_organization_id').references(() => organizations.id),
+  allocationType: text('allocation_type').default('PERCENTAGE').notNull(), // PERCENTAGE, FIXED
+  allocationValue: decimal('allocation_value').notNull(),
+  calculatedAmount: decimal('calculated_amount'),
+  currency: text('currency').default('USD').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('deal_fee_allocations_term_idx').on(t.dealFeeTermId),
+]);
+
+export const dealFeeCollectionRules = pgTable('deal_fee_collection_rules', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  dealFeeTermId: text('deal_fee_term_id').references(() => dealFeeTerms.id, { onDelete: 'cascade' }).notNull(),
+  collectorType: text('collector_type').notNull(), // PLATFORM, AGENT, COMPANY
+  collectorUserId: text('collector_user_id').references(() => users.id),
+  collectorOrganizationId: text('collector_organization_id').references(() => organizations.id),
+  canCollectCash: boolean('can_collect_cash').default(true).notNull(),
+  canCollectDigital: boolean('can_collect_digital').default(true).notNull(),
+  autoRemitPlatformShare: boolean('auto_remit_platform_share').default(true).notNull(),
+  maxCollectionLimit: decimal('max_collection_limit'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('deal_fee_coll_rules_term_idx').on(t.dealFeeTermId),
+]);
+
+// C. Charges and Obligations
+export const feeCharges = pgTable('fee_charges', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  dealId: text('deal_id').notNull(),
+  leaseId: text('lease_id').references(() => leases.id),
+  propertyId: text('property_id').references(() => properties.id).notNull(),
+  unitId: text('unit_id').references(() => units.id),
+  feeTypeId: text('fee_type_id').references(() => feeTypes.id).notNull(),
+  dealFeeTermId: text('deal_fee_term_id').references(() => dealFeeTerms.id),
+  chargeCategory: text('charge_category').notNull(), // INITIAL_RENTAL, RECURRING_RENT, MONTHLY_UTILITY, SERVICE_CHARGE, MANUAL_CHARGE, LATE_PENALTY, MOVE_OUT_CHARGE, COMMISSION_CHARGE, DEPOSIT_CHARGE
+  billingPeriod: text('billing_period'), // e.g. '2026-11'
+  description: text('description').notNull(),
+  baseAmount: decimal('base_amount').notNull(),
+  chargeAmount: decimal('charge_amount').notNull(),
+  paidAmount: decimal('paid_amount').default('0').notNull(),
+  outstandingAmount: decimal('outstanding_amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  dueDate: text('due_date').notNull(),
+  status: text('status').default('PENDING').notNull(), // PENDING, PARTIALLY_PAID, PAID, OVERDUE, WAIVED, CANCELLED, REVERSED
+  calculationSnapshot: jsonb('calculation_snapshot').$type<Record<string, any>>(),
+  journalEntryId: text('journal_entry_id').references(() => journalEntries.id),
+  idempotencyKey: text('idempotency_key').unique(),
+  createdBy: text('created_by').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  check('fee_charges_status_check', sql`${t.status} IN ('PENDING', 'PARTIALLY_PAID', 'PAID', 'OVERDUE', 'WAIVED', 'CANCELLED', 'REVERSED')`),
+  index('fee_charges_deal_idx').on(t.dealId),
+  index('fee_charges_lease_idx').on(t.leaseId),
+  index('fee_charges_property_idx').on(t.propertyId),
+  index('fee_charges_period_idx').on(t.leaseId, t.billingPeriod, t.feeTypeId),
+]);
+
+export const feeChargeObligations = pgTable('fee_charge_obligations', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  chargeId: text('charge_id').references(() => feeCharges.id, { onDelete: 'cascade' }).notNull(),
+  payerPartyType: text('payer_party_type').notNull(), // TENANT, OWNER, AGENT
+  payerUserId: text('payer_user_id').references(() => users.id),
+  payerOrganizationId: text('payer_organization_id').references(() => organizations.id),
+  beneficiaryPartyType: text('beneficiary_party_type').notNull(), // PLATFORM, AGENT, OWNER, UTILITY_PROVIDER, VENDOR
+  beneficiaryUserId: text('beneficiary_user_id').references(() => users.id),
+  beneficiaryOrganizationId: text('beneficiary_organization_id').references(() => organizations.id),
+  allocationType: text('allocation_type').default('PERCENTAGE').notNull(), // PERCENTAGE, FIXED
+  allocationPercentage: decimal('allocation_percentage'),
+  obligatedAmount: decimal('obligated_amount').notNull(),
+  paidAmount: decimal('paid_amount').default('0').notNull(),
+  outstandingAmount: decimal('outstanding_amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  status: text('status').default('OPEN').notNull(), // OPEN, PARTIALLY_PAID, PAID, OVERDUE, ADJUSTED, REVERSED
+  dueDate: text('due_date').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_charge_obligations_charge_idx').on(t.chargeId),
+  index('fee_charge_obligations_payer_idx').on(t.payerUserId),
+  index('fee_charge_obligations_beneficiary_idx').on(t.beneficiaryPartyType, t.beneficiaryUserId),
+]);
+
+export const feeChargeAdjustments = pgTable('fee_charge_adjustments', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  chargeId: text('charge_id').references(() => feeCharges.id, { onDelete: 'cascade' }).notNull(),
+  obligationId: text('obligation_id').references(() => feeChargeObligations.id),
+  adjustmentType: text('adjustment_type').notNull(), // DISCOUNT, SURCHARGE, WAIVER, WRITE_OFF, REVERSAL, MOVE_OUT_PRORATION, DEPOSIT_OFFSET
+  amount: decimal('amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  reason: text('reason').notNull(),
+  journalEntryId: text('journal_entry_id').references(() => journalEntries.id),
+  approvedBy: text('approved_by').references(() => users.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_charge_adjustments_charge_idx').on(t.chargeId),
+]);
+
+// D. Collections and Receipts
+export const feeCollections = pgTable('fee_collections', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  dealId: text('deal_id').notNull(),
+  leaseId: text('lease_id').references(() => leases.id),
+  propertyId: text('property_id').references(() => properties.id).notNull(),
+  payerPartyType: text('payer_party_type').notNull(), // TENANT, OWNER, AGENT
+  payerUserId: text('payer_user_id').references(() => users.id),
+  collectorPartyType: text('collector_party_type').notNull(), // PLATFORM, AGENT, COMPANY
+  collectorUserId: text('collector_user_id').references(() => users.id),
+  collectorOrganizationId: text('collector_organization_id').references(() => organizations.id),
+  amount: decimal('amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  paymentMethod: text('payment_method').default('CASH').notNull(), // CASH, BANK_TRANSFER, FIB, FASTPAY, ZAINCASH, CARD, DEPOSIT_DEDUCTION
+  transactionReference: text('transaction_reference'),
+  receiptNumber: text('receipt_number').notNull().unique(),
+  collectedAt: timestamp('collected_at').defaultNow().notNull(),
+  status: text('status').default('CONFIRMED').notNull(), // RECORDED, CONFIRMED, PARTIALLY_REFUNDED, REFUNDED, REVERSED
+  journalEntryId: text('journal_entry_id').references(() => journalEntries.id),
+  legacyPaymentRecordId: text('legacy_payment_record_id').references(() => paymentRecords.id),
+  idempotencyKey: text('idempotency_key').unique(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_collections_deal_idx').on(t.dealId),
+  index('fee_collections_lease_idx').on(t.leaseId),
+  index('fee_collections_property_idx').on(t.propertyId),
+  index('fee_collections_collector_idx').on(t.collectorPartyType, t.collectorUserId),
+]);
+
+export const feeCollectionAllocations = pgTable('fee_collection_allocations', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  collectionId: text('collection_id').references(() => feeCollections.id, { onDelete: 'cascade' }).notNull(),
+  chargeId: text('charge_id').references(() => feeCharges.id).notNull(),
+  obligationId: text('obligation_id').references(() => feeChargeObligations.id).notNull(),
+  allocatedAmount: decimal('allocated_amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  platformEntitlementAmount: decimal('platform_entitlement_amount').default('0').notNull(),
+  agentEntitlementAmount: decimal('agent_entitlement_amount').default('0').notNull(),
+  ownerEntitlementAmount: decimal('owner_entitlement_amount').default('0').notNull(),
+  providerEntitlementAmount: decimal('provider_entitlement_amount').default('0').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_coll_alloc_collection_idx').on(t.collectionId),
+  index('fee_coll_alloc_charge_idx').on(t.chargeId),
+  index('fee_coll_alloc_obligation_idx').on(t.obligationId),
+]);
+
+export const feeCollectionRefunds = pgTable('fee_collection_refunds', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  collectionId: text('collection_id').references(() => feeCollections.id).notNull(),
+  amount: decimal('amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  reason: text('reason').notNull(),
+  status: text('status').default('COMPLETED').notNull(), // COMPLETED, REVERSED
+  reversalJournalEntryId: text('reversal_journal_entry_id').references(() => journalEntries.id),
+  processedBy: text('processed_by').references(() => users.id).notNull(),
+  idempotencyKey: text('idempotency_key').unique(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_coll_refunds_collection_idx').on(t.collectionId),
+]);
+
+// E. Settlements
+export const settlementBatches = pgTable('settlement_batches', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  batchNumber: text('batch_number').notNull().unique(),
+  periodStart: text('period_start').notNull(),
+  periodEnd: text('period_end').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  totalAmount: decimal('total_amount').default('0').notNull(),
+  status: text('status').default('DRAFT').notNull(), // DRAFT, APPROVED, PROCESSING, COMPLETED, CANCELLED
+  createdBy: text('created_by').references(() => users.id),
+  approvedBy: text('approved_by').references(() => users.id),
+  approvedAt: timestamp('approved_at'),
+  completedAt: timestamp('completed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const feeSettlements = pgTable('fee_settlements', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  batchId: text('batch_id').references(() => settlementBatches.id),
+  dealId: text('deal_id'),
+  leaseId: text('lease_id').references(() => leases.id),
+  propertyId: text('property_id').references(() => properties.id).notNull(),
+  beneficiaryPartyType: text('beneficiary_party_type').notNull(), // PLATFORM, AGENT, OWNER, UTILITY_PROVIDER, VENDOR
+  beneficiaryUserId: text('beneficiary_user_id').references(() => users.id),
+  beneficiaryOrganizationId: text('beneficiary_organization_id').references(() => organizations.id),
+  grossCollectedAmount: decimal('gross_collected_amount').default('0').notNull(),
+  earnedEntitlementAmount: decimal('earned_entitlement_amount').default('0').notNull(),
+  alreadyHeldByBeneficiaryAmount: decimal('already_held_by_beneficiary_amount').default('0').notNull(),
+  deductionsAmount: decimal('deductions_amount').default('0').notNull(),
+  netPayableAmount: decimal('net_payable_amount').default('0').notNull(),
+  settledAmount: decimal('settled_amount').default('0').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  status: text('status').default('PENDING').notNull(), // PENDING, APPROVED, PARTIALLY_PAID, PAID, OFFSET, CANCELLED
+  journalEntryId: text('journal_entry_id').references(() => journalEntries.id),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_settlements_property_idx').on(t.propertyId),
+  index('fee_settlements_beneficiary_idx').on(t.beneficiaryPartyType, t.beneficiaryUserId),
+  index('fee_settlements_status_idx').on(t.status),
+]);
+
+export const feeSettlementItems = pgTable('fee_settlement_items', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  settlementId: text('settlement_id').references(() => feeSettlements.id, { onDelete: 'cascade' }).notNull(),
+  collectionAllocationId: text('collection_allocation_id').references(() => feeCollectionAllocations.id),
+  chargeId: text('charge_id').references(() => feeCharges.id),
+  itemType: text('item_type').notNull(), // ENTITLEMENT, COMMISSION_DEDUCTION, COLLECTED_BY_AGENT_OFFSET, UTILITY_PASS_THROUGH, DEPOSIT_DEDUCTION, DAMAGE_CHARGE
+  amount: decimal('amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  description: text('description').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_settlement_items_settlement_idx').on(t.settlementId),
+]);
+
+export const settlementPayments = pgTable('settlement_payments', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  settlementId: text('settlement_id').references(() => feeSettlements.id).notNull(),
+  amount: decimal('amount').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  paymentMethod: text('payment_method').default('BANK_TRANSFER').notNull(),
+  paymentReference: text('payment_reference'),
+  bankAccountNumber: text('bank_account_number'),
+  iban: text('iban'),
+  status: text('status').default('COMPLETED').notNull(), // INITIATED, COMPLETED, FAILED
+  journalEntryId: text('journal_entry_id').references(() => journalEntries.id),
+  processedBy: text('processed_by').references(() => users.id),
+  processedAt: timestamp('processed_at').defaultNow(),
+  idempotencyKey: text('idempotency_key').unique(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('settlement_payments_settlement_idx').on(t.settlementId),
+]);
+
+// F. Financial Accounting Mappings
+export const financialMappings = pgTable('financial_mappings', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  feeTypeId: text('fee_type_id').references(() => feeTypes.id).notNull(),
+  transactionEvent: text('transaction_event').notNull(), // CHARGE_CREATED, COLLECTION_PLATFORM, COLLECTION_AGENT, ENTITLEMENT_ACCRUAL, SETTLEMENT_PAYOUT, REFUND
+  debitAccountCode: text('debit_account_code').notNull(),
+  creditAccountCode: text('credit_account_code').notNull(),
+  description: text('description'),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex('financial_mappings_fee_event_unique').on(t.feeTypeId, t.transactionEvent),
+]);
+
+// Aliases to satisfy logical entity references while preserving canonical tables
+export const financialAccounts = chartOfAccounts;
+export const journalLines = ledgerLines;
+
+// G. Audit and Policy Changes
+export const feeAuditLogs = pgTable('fee_audit_logs', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  actorUserId: text('actor_user_id').notNull(),
+  actorRole: text('actor_role').notNull(),
+  action: text('action').notNull(),
+  entityType: text('entity_type').notNull(),
+  entityId: text('entity_id').notNull(),
+  dealId: text('deal_id'),
+  propertyId: text('property_id'),
+  beforeState: jsonb('before_state').$type<Record<string, any>>(),
+  afterState: jsonb('after_state').$type<Record<string, any>>(),
+  metadata: jsonb('metadata').$type<Record<string, any>>(),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_audit_logs_entity_idx').on(t.entityType, t.entityId),
+  index('fee_audit_logs_deal_idx').on(t.dealId),
+]);
+
+export const feePolicyChangeBatches = pgTable('fee_policy_change_batches', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  policyId: text('fee_policy_id').references(() => feePolicies.id).notNull(),
+  oldVersionId: text('old_version_id').references(() => feePolicyVersions.id),
+  newVersionId: text('new_version_id').references(() => feePolicyVersions.id).notNull(),
+  impactScope: text('impact_scope').notNull(), // FUTURE_DEALS_ONLY, ALL_ELIGIBLE_ACTIVE_DEALS, SELECTED_ACTIVE_DEALS
+  effectiveDate: text('effective_date').notNull(),
+  requiresConsent: boolean('requires_consent').default(false).notNull(),
+  status: text('status').default('PREVIEWED').notNull(), // PREVIEWED, PENDING_CONSENT, APPLIED, PARTIALLY_APPLIED, CANCELLED
+  previewSummary: jsonb('preview_summary').$type<Record<string, any>>().notNull(),
+  initiatedBy: text('initiated_by').references(() => users.id).notNull(),
+  executedAt: timestamp('executed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  check('fee_policy_change_scope_check', sql`${t.impactScope} IN ('FUTURE_DEALS_ONLY', 'ALL_ELIGIBLE_ACTIVE_DEALS', 'SELECTED_ACTIVE_DEALS')`),
+  index('fee_policy_change_batches_policy_idx').on(t.policyId),
+]);
+
+export const feePolicyChangeItems = pgTable('fee_policy_change_items', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  batchId: text('batch_id').references(() => feePolicyChangeBatches.id, { onDelete: 'cascade' }).notNull(),
+  dealId: text('deal_id').notNull(),
+  leaseId: text('lease_id').references(() => leases.id),
+  propertyId: text('property_id').references(() => properties.id).notNull(),
+  dealFeeTermId: text('deal_fee_term_id').references(() => dealFeeTerms.id),
+  oldRate: decimal('old_rate'),
+  newRate: decimal('new_rate'),
+  oldCommissionAmount: decimal('old_commission_amount').notNull(),
+  newCommissionAmount: decimal('new_commission_amount').notNull(),
+  financialDifference: decimal('financial_difference').notNull(),
+  currency: text('currency').default('USD').notNull(),
+  consentRequired: boolean('consent_required').default(true).notNull(),
+  consentStatus: text('consent_status').default('PENDING_APPROVAL').notNull(), // NOT_REQUIRED, PENDING_APPROVAL, APPROVED, REJECTED
+  ownerApprovedBy: text('owner_approved_by').references(() => users.id),
+  ownerApprovedAt: timestamp('owner_approved_at'),
+  tenantApprovedBy: text('tenant_approved_by').references(() => users.id),
+  tenantApprovedAt: timestamp('tenant_approved_at'),
+  agentApprovedBy: text('agent_approved_by').references(() => users.id),
+  agentApprovedAt: timestamp('agent_approved_at'),
+  amendmentDocumentId: text('amendment_document_id'),
+  appliedAt: timestamp('applied_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [
+  index('fee_policy_change_items_batch_idx').on(t.batchId),
+  index('fee_policy_change_items_deal_idx').on(t.dealId),
+]);
+
+export const outboxEvents = pgTable('outbox_events', {
+  id: text('id').primaryKey().default(sql`gen_random_uuid()`),
+  aggregateType: text('aggregate_type').notNull(),
+  aggregateId: text('aggregate_id').notNull(),
+  eventType: text('event_type').notNull(),
+  payload: jsonb('payload').$type<Record<string, any>>().notNull(),
+  status: text('status').default('PENDING').notNull(), // PENDING, PROCESSED, FAILED
+  processedAt: timestamp('processed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [
+  index('outbox_events_status_idx').on(t.status, t.createdAt),
+]);
+

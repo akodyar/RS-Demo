@@ -253,6 +253,13 @@
       "when": 1793293232855,
       "tag": "0035_deep_shatterstar",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1793350000000,
+      "tag": "0036_fees_center_subsystem",
+      "breakpoints": true
     }
   ]
 }
