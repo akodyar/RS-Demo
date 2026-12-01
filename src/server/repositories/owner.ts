@@ -25,7 +25,8 @@ import {
   organizations,
   auditLogs,
   commissions,
-  leaseRenewals
+  leaseRenewals,
+  type RentalFeeTerms
 } from '../../db/schema.js';
 import { eq, and, or, inArray, desc } from 'drizzle-orm';
 import { Permission, UserRole, LeaseStatus } from '../../types/index.js';
@@ -1070,9 +1071,13 @@ export class OwnerRepository {
       currency?: string;
       depositAmount?: number;
       rentCycle?: string;
+      rentalFeeTerms?: RentalFeeTerms;
+      requireOwnerApproval?: boolean;
     }
   ) {
-    const hasPermission = await this.verifyPropertyPermission(user, data.propertyId, Permission.MANAGE_LEASES);
+    const hasPermission = data.rentalFeeTerms
+      ? (await (await import('../services/rental-workflow.js')).access(user, data.propertyId)).lease
+      : await this.verifyPropertyPermission(user, data.propertyId, Permission.MANAGE_LEASES);
     if (!hasPermission) {
       throw new Error('AUTHORITY_REQUIRED: You lack authority to create leases for this property');
     }
@@ -1107,6 +1112,7 @@ export class OwnerRepository {
       });
 
       const [targetProperty] = await tx.select().from(properties).where(eq(properties.id, data.propertyId)).limit(1);
+      if (targetProperty?.rentalRoles && !data.rentalFeeTerms) throw new Error('VALIDATION_ERROR: Use the rental workspace to create this contract.');
       const effectiveCurrency = data.currency || targetProperty?.currency || 'IQD';
       if (!['IQD', 'USD'].includes(effectiveCurrency)) {
         throw new Error(`VALIDATION_ERROR: Unsupported currency '${effectiveCurrency}'. Must be IQD or USD.`);
@@ -1124,7 +1130,8 @@ export class OwnerRepository {
             currency: effectiveCurrency,
             depositAmount: data.depositAmount ? String(data.depositAmount) : '0',
             rentCycle: data.rentCycle || 'MONTHLY',
-            status: LeaseStatus.PENDING_SIGNATURE, // Wait for tenant acceptance
+            status: data.requireOwnerApproval ? LeaseStatus.PENDING_APPROVAL : LeaseStatus.PENDING_SIGNATURE,
+            rentalFeeTerms: data.rentalFeeTerms, // Wait for tenant acceptance
             rentalApplicationId: primaryApplicationId,
           })
           .returning();

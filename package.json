@@ -40,7 +40,8 @@
     "test:role-selection": "tsx tests/role-selection-enforcement.test.tsx",
     "test:e2e": "playwright test",
     "screenshot": "tsx scripts/capture-screenshot.ts",
-    "test": "npm run test:owner && npm run test:company && npm run test:tenant && npm run test:buyer && npm run test:agent && npm run test:vendor && npm run test:finance && npm run test:analytics && npm run test:autopilot && npm run test:trust && npm run test:communications && npm run test:stage12"
+    "test": "npm run test:owner && npm run test:company && npm run test:tenant && npm run test:buyer && npm run test:agent && npm run test:vendor && npm run test:finance && npm run test:analytics && npm run test:autopilot && npm run test:trust && npm run test:communications && npm run test:stage12",
+    "test:rental-workspace": "node --import tsx tests/rental-workspace.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.8",

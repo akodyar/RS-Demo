@@ -36,6 +36,7 @@ import reviewsRouter from './reviews.js';
 import pointsRouter from './points.js';
 import promotionsRouter from './promotions.js';
 import feesCenterRouter from './fees-center.js';
+import rentalWorkspaceRouter from './rental-workspace.js';
 
 import { sendSafeError } from '../utils/errorSanitizer.js';
 import { FeatureFlags } from '../../utils/featureFlags.js';
@@ -141,6 +142,7 @@ apiRouter.use('/settlements', settlementRouter);
 apiRouter.use('/reviews', reviewsRouter);
 apiRouter.use('/points', pointsRouter);
 apiRouter.use('/promotions', promotionsRouter);
+apiRouter.use('/rental-workspace', rentalWorkspaceRouter);
 apiRouter.use('/v1', feesCenterRouter);
 
 // 404 handler for unmatched API routes (prevents falling through to SPA HTML fallback)

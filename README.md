@@ -18,3 +18,7 @@ View your app in AI Studio: https://ai.studio/apps/95d45e13-25ce-4569-8b2e-e1719
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+
+## Rental-only workspace
+
+The app's primary workflow is now rental advertising, contract creation and acceptance, independent leasing/management responsibilities, monthly rent and utility billing, and configurable processing fees. See [Rental workspace guide](docs/RENTAL_WORKSPACE.md) for role permissions, fee assumptions, migration and isolated tests.

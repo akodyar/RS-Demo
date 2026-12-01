@@ -151,6 +151,7 @@ function validateOfferAgainstPolicy(policy: any, o: any, allowException: boolean
 
 export async function startNegotiation(a: Actor, dealId: string, b: any) {
   const ctx = await resolveDealContext(dealId);
+  if (ctx.lease.rentalFeeTerms) throw new FeesError(409,'WORKFLOW_MANAGED','Use agreed rental workspace contract terms.');
   const agentOk = a.roles.some((r) => ['AGENT_BROKER', 'AGENT'].includes(r)) || isFeesAdmin(a);
   if (!agentOk) throw new FeesError(403, 'FORBIDDEN', 'Only agents can propose agent commission');
   const [ft] = await db.select().from(feeTypes).where(eq(feeTypes.code, 'AGENT_COMMISSION')).limit(1);

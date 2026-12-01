@@ -1,5 +1,6 @@
 import { db } from '../../db/index.js';
 import { properties, ownershipRecords, users, organizations, units, listings, managementAgreements, agentPropertyAssignments, organizationMembers, leases, leaseTenants, rentSchedules, paymentRecords, commissions, ledgerLines, idempotencyRecords, verificationRecords, notifications, auditLogs, documents } from '../../db/schema.js';
+import type { RentalRoles } from '../../db/schema.js';
 import { eq, and, or, inArray, asc, desc } from 'drizzle-orm';
 import { CommissionService } from '../services/commission.js';
 import { financeService } from '../services/finance.js';
@@ -69,6 +70,7 @@ export class PropertyRepository {
   }, options?: {
     idempotencyKey?: string | null;
     scope?: string;
+    rentalRoles?: RentalRoles;
   }) {
     let validatedKey: string | null = null;
     let requestHash: string | null = null;
@@ -455,6 +457,7 @@ export class PropertyRepository {
         // 1. Create property
         const [newProperty] = await tx.insert(properties).values({
           name: trimmedName,
+          rentalRoles: options?.rentalRoles,
           type: trimmedType,
           address: {
             ...addr,

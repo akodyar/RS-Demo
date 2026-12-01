@@ -40,7 +40,7 @@ export const ROLE_DEFINITIONS: RoleItem[] = [
     id: 'agent',
     roleKey: 'AGENT',
     title: 'ئەگێنت / برۆکەر',
-    desc: 'کەشتیارانی خۆت بەڕێوەبەرە و فرۆشتین زیاد بکە.',
+    desc: 'ڕیکلامی کرێ بکە، کرێنشین بدۆزەوە و موڵک بەڕێوەببە.',
     iconBg: 'bg-[#080d19]',
     iconColor: 'text-sky-400',
     iconType: 'agent',
@@ -77,7 +77,7 @@ export const Screen3Purpose: React.FC<Screen3PurposeProps> = ({
     }
   };
 
-  const localizedRoles = ROLE_DEFINITIONS.map((role) => ({
+  const localizedRoles = ROLE_DEFINITIONS.filter(role => role.id !== "vendor").map((role) => ({
     ...role,
     title: t(`role.${role.id}.title`, role.title),
     desc: t(`role.${role.id}.desc`, role.desc),

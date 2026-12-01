@@ -83,14 +83,14 @@ export class UtilityBillRepository {
         resourceType: 'UtilityBill',
         resourceId: newBill.id,
         changes: { amount: data.amount, type: data.type },
-        ipAddress: '127.0.0.1'
+        ipAddress: '127.0.0.1', tx
       });
 
       return newBill;
     });
   }
 
-  async payBill(billId: string, amount: number, paymentMethod: string, payerId: string, collectorId?: string) {
+  async payBill(billId: string, amount: number, paymentMethod: string, payerId: string, collectorId?: string, requestKey?: string) {
     return await db.transaction(async (tx) => {
       // 1. Lock the bill record
       const [bill] = await tx.select()
@@ -99,6 +99,18 @@ export class UtilityBillRepository {
         .for('update');
       
       if (!bill) throw new Error('Utility bill not found');
+      const [lease] = bill.leaseId ? await tx.select().from(leases).where(eq(leases.id,bill.leaseId)).limit(1) : [];
+      if (lease?.rentalFeeTerms && (!collectorId || collectorId === payerId)) throw new Error('Manager must confirm payment for this rental.');
+      if (bill.tenantId && bill.tenantId !== payerId) throw new Error('Payment payer must match the bill.');
+      const [property] = await tx.select({currency:properties.currency}).from(properties).where(eq(properties.id,bill.propertyId)).limit(1);
+      const currency = lease?.currency || property?.currency || 'IQD';
+      if (requestKey) {
+        const [existing] = await tx.select().from(utilityPayments).where(eq(utilityPayments.idempotencyKey,requestKey)).limit(1);
+        if (existing) {
+          if (existing.billId!==billId || Number(existing.amount)!==amount) throw new Error('Idempotency key reused for a different payment.');
+          return {payment:existing,bill};
+        }
+      }
       if (bill.status === 'PAID' || bill.status === 'CANCELLED') {
         throw new Error(`Bill is already ${bill.status}`);
       }
@@ -110,12 +122,13 @@ export class UtilityBillRepository {
       }
 
       // 2. Create the payment record
-      const idempotencyKey = `pay_${billId}_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+      const idempotencyKey = requestKey || `pay_${billId}_${Date.now()}_${Math.random().toString(36).substring(7)}`;
       
       const [payment] = await tx.insert(utilityPayments).values({
         billId: bill.id,
         amount: String(amount),
         paymentMethod: paymentMethod,
+        currency,
         status: 'CONFIRMED',
         collectorId: collectorId || null,
         payerId: payerId,
@@ -137,6 +150,10 @@ export class UtilityBillRepository {
         .where(eq(utilityBills.id, bill.id))
         .returning();
       
+      if (lease?.rentalFeeTerms) {
+        const {postProcessingFees} = await import('../services/rental-workflow.js');
+        await postProcessingFees(tx,{id:collectorId!,roles:['COLLECTOR']},lease,'SERVICE',payment.id,amount,currency,payment.recordedDate);
+      }
       // 4. Audit
       await auditService.logAction({
         actorUserId: collectorId || payerId,
@@ -145,7 +162,7 @@ export class UtilityBillRepository {
         resourceType: 'UtilityPayment',
         resourceId: payment.id,
         changes: { amount, method: paymentMethod, billId },
-        ipAddress: '127.0.0.1'
+        ipAddress: '127.0.0.1', tx
       });
 
       return { payment, bill: updatedBill };

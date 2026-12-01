@@ -944,6 +944,7 @@ export class CompanyRepository {
       });
 
       const [targetProperty] = await tx.select().from(properties).where(eq(properties.id, leaseData.propertyId)).limit(1);
+      if (targetProperty?.rentalRoles) throw new Error('VALIDATION_ERROR: Use the rental workspace to create this contract.');
       const effectiveCurrency = leaseData.currency || targetProperty?.currency || 'USD';
       if (!['IQD', 'USD'].includes(effectiveCurrency)) {
         throw new Error(`VALIDATION_ERROR: Unsupported currency '${effectiveCurrency}'. Must be IQD or USD.`);

@@ -260,6 +260,13 @@
       "when": 1793350000000,
       "tag": "0036_fees_center_subsystem",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1793350000001,
+      "tag": "0037_rental_workflow",
+      "breakpoints": true
     }
   ]
 }

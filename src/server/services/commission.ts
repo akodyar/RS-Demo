@@ -212,7 +212,10 @@ export class CommissionService {
     const currency = payment.currency || 'IQD';
 
     // 4. Calculate fees using the property's operating model
-    const calc = await this.calculatePropertyFees(baseAmount, payment.propertyId, currency);
+    const [rentalLease] = payment.leaseId ? await db.select().from(leases).where(eq(leases.id,payment.leaseId)).limit(1) : [];
+    const calc = rentalLease?.rentalFeeTerms
+      ? CommissionService.calculateFeesSync(baseAmount, await (await import('./rental-workflow.js')).platformRate(), null, null, null, currency)
+      : await this.calculatePropertyFees(baseAmount, payment.propertyId, currency);
 
     // Fetch lease context
     let ownerId: string | null = null;
@@ -397,6 +400,10 @@ export class CommissionService {
         confirmedAt: new Date(),
       }).returning();
 
+      if (rentalLease?.rentalFeeTerms) {
+        const {postProcessingFees} = await import('./rental-workflow.js');
+        await postProcessingFees(tx,{id:callerUserId,roles:[callerRole]},rentalLease,'RENT',paymentRecordId,baseAmount,currency,payment.recordedDate);
+      }
       // Audit trail
       await auditService.logAction({
         actorUserId: callerUserId,
@@ -419,6 +426,7 @@ export class CommissionService {
           currency: calc.currency,
           journalEntryId: journalEntry.id,
         },
+        tx,
       });
 
       // Automated Owner Settlement creation for confirmed rent payment
@@ -499,6 +507,11 @@ export class CommissionService {
 
       if (commission.status === 'REVERSED') {
         return { commission, alreadyReversed: true, reversalJournalEntryId: undefined };
+      }
+
+      if (commission.leaseId) {
+        const {reverseProcessingFees} = await import('./rental-workflow.js');
+        await reverseProcessingFees(executor,{id:callerUserId,roles:[callerRole]},commission.leaseId,paymentRecordId);
       }
 
       // Fetch original journal lines to create exact compensating entries

@@ -917,7 +917,7 @@ export class TenantRepository {
     }
 
     const { leaseRepository } = await import('./leases.js');
-    const updatedLease = await leaseRepository.activateLease(leaseId);
+    const updatedLease = await leaseRepository.activateLease(leaseId, tenantUserId);
 
     await auditService.logAction({
       actorUserId: tenantUserId,

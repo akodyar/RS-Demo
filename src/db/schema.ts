@@ -65,6 +65,10 @@ export const companyInvitations = pgTable('company_invitations', {
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
+export type RentalParty = { kind: 'OWNER' | 'AGENT' | 'SYSTEM'; userId?: string };
+export type RentalRoles = { leasing: RentalParty; management: RentalParty };
+export type RentalFeeTerms = { ownerId: string; leasingActorId: string; contractRate: number; rentRate: number; serviceRate: number; leasing: RentalParty; management: RentalParty };
+
 export const properties = pgTable('properties', {
   id: text('id').primaryKey().default(sql`gen_random_uuid()`),
   name: text('name').notNull(),
@@ -81,6 +85,7 @@ export const properties = pgTable('properties', {
   managementFee: decimal('management_fee'),
   // Operating model: FULLY_MANAGED | AGENT_LISTED_PLATFORM_MANAGED | AGENT_OPERATED
   operatingModel: text('operating_model'),
+  rentalRoles: jsonb('rental_roles').$type<RentalRoles>(),
   // Who manages day-to-day operations (null = HomeHub/platform)
   managedByAgentId: text('managed_by_agent_id').references(() => organizations.id),
   // Who listed/sourced the tenant (null = HomeHub/platform)
@@ -162,6 +167,7 @@ export const leases = pgTable('leases', {
   currency: text('currency').default('USD'),
   depositAmount: decimal('deposit_amount'),
   rentCycle: text('rent_cycle'),
+  rentalFeeTerms: jsonb('rental_fee_terms').$type<RentalFeeTerms>(),
   depositReconciliationStatus: text('deposit_reconciliation_status').default('NOT_APPLICABLE').notNull(),
   rentalApplicationId: text('rental_application_id').references(() => rentalApplications.id),
   createdAt: timestamp('created_at').defaultNow(),

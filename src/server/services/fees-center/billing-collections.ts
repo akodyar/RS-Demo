@@ -39,6 +39,14 @@ const accountFor = (b: string, feeCode: string, classification: string) =>
 export async function assertDealAccess(a: Actor, dealId: string, mode: 'VIEW' | 'COLLECT') {
   const [lease] = await db.select().from(leases).where(eq(leases.id, dealId)).limit(1);
   if (!lease) throw new FeesError(404, 'DEAL_NOT_FOUND', 'Deal not found');
+  if (lease.rentalFeeTerms) {
+    const { access, isAdmin } = await import('../rental-workflow.js');
+    const rights = await access(a, lease.propertyId);
+    if (isAdmin(a)) return { lease, collectorType: 'PLATFORM' as const };
+    if (mode === 'COLLECT' && rights.manage && !rights.assign) return { lease, collectorType: 'AGENT' as const };
+    if (mode === 'VIEW' && rights.financial) return { lease, collectorType: rights.assign ? 'OWNER' as const : 'AGENT' as const };
+    throw new FeesError(403, 'FORBIDDEN', 'No authority over processing fees for this lease');
+  }
   if (isFeesAdmin(a)) return { lease, collectorType: 'PLATFORM' as const };
   const [own] = await db.select().from(ownershipRecords).where(eq(ownershipRecords.propertyId, lease.propertyId)).limit(1);
   const [prop] = await db.select().from(properties).where(eq(properties.id, lease.propertyId)).limit(1);
@@ -57,11 +65,11 @@ export async function assertDealAccess(a: Actor, dealId: string, mode: 'VIEW' | 
 interface ChargeSpec {
   feeCode: string; category: string; description: string; amount: string | number; period?: string; dueDate: string;
   payers: { partyType: 'OWNER' | 'TENANT' | 'AGENT'; partyId?: string; pct?: number; fixed?: number }[];
-  beneficiary: { type: string; userId?: string; orgId?: string }; dealFeeTermId?: string; snapshot?: any; baseAmount?: string | number;
+  beneficiary: { type: string; userId?: string; orgId?: string }; dealFeeTermId?: string; snapshot?: any; baseAmount?: string | number; sourceRef?: string;
 }
 
 export async function createCharge(tx: any, a: Actor, dealId: string, propertyId: string, leaseId: string | null, currency: string, spec: ChargeSpec) {
-  const key = `CHG:${dealId}:${spec.feeCode}:${spec.period ?? 'ONE'}:${spec.category}:${spec.dealFeeTermId ?? ''}`;
+  const key = spec.sourceRef ? `CHG:${dealId}:${spec.sourceRef}` : `CHG:${dealId}:${spec.feeCode}:${spec.period ?? 'ONE'}:${spec.category}:${spec.dealFeeTermId ?? ''}`;
   const [dup] = await tx.select().from(feeCharges).where(eq(feeCharges.idempotencyKey, key)).limit(1);
   if (dup) return { charge: dup, created: false };
   const [ft] = await tx.select().from(feeTypes).where(eq(feeTypes.code, spec.feeCode)).limit(1);
@@ -101,6 +109,7 @@ export async function onLeaseConfirmed(a: Actor, leaseId: string) {
   return db.transaction(async (tx) => {
     const [lease] = await tx.select().from(leases).where(eq(leases.id, leaseId)).limit(1);
     if (!lease) throw new FeesError(404, 'DEAL_NOT_FOUND', 'Lease not found');
+    if(lease.rentalFeeTerms) throw new FeesError(409,'WORKFLOW_MANAGED','Processing fees are posted by the rental workspace.');
     const { lockDealFeeTerms } = await import('./policy-negotiation.js');
     const locked = await lockDealFeeTerms(a, leaseId, tx);
     const terms = await tx.select().from(dealFeeTerms).where(and(eq(dealFeeTerms.dealId, leaseId), eq(dealFeeTerms.status, 'LOCKED')));
@@ -137,6 +146,7 @@ export async function onLeaseConfirmed(a: Actor, leaseId: string) {
 export async function generateMonthlyCharges(a: Actor, leaseId: string, period: string, extras: { feeCode: string; amount: number | string; description?: string }[] = []) {
   if (!/^\d{4}-\d{2}$/.test(period)) throw new FeesError(400, 'INVALID_PERIOD', 'period must be YYYY-MM');
   const { lease } = await assertDealAccess(a, leaseId, 'COLLECT');
+  if (lease.rentalFeeTerms) throw new FeesError(409,'WORKFLOW_MANAGED','Monthly rent and utilities are managed in the rental workspace.');
   return db.transaction(async (tx) => {
     const [t] = await tx.select().from(leaseTenants).where(eq(leaseTenants.leaseId, leaseId)).limit(1);
     if (!t) throw new FeesError(409, 'NO_TENANT', 'Lease has no tenant');
@@ -182,6 +192,7 @@ export async function generateMonthlyCharges(a: Actor, leaseId: string, period: 
 
 export async function addManualCharge(a: Actor, dealId: string, b: any) {
   const { lease } = await assertDealAccess(a, dealId, 'COLLECT');
+  if (lease.rentalFeeTerms) throw new FeesError(409,'WORKFLOW_MANAGED','Use the rental workspace for service bills.');
   const allowed = ['ELECTRICITY', 'WATER', 'SECURITY', 'MAINTENANCE', 'LATE_PAYMENT_PENALTY', 'REFUNDABLE_CHARGE', 'DEPOSIT'];
   if (!allowed.includes(b.feeCode)) throw new FeesError(400, 'INVALID_FEE_TYPE', 'feeCode not allowed for manual charges');
   const [t] = await db.select().from(leaseTenants).where(eq(leaseTenants.leaseId, dealId)).limit(1);
@@ -216,7 +227,7 @@ export async function recordCollection(a: Actor, dealId: string, b: any) {
   if (b.collectorType && b.collectorType !== collectorType && !(isFeesAdmin(a) && b.collectorType === 'PLATFORM')) throw new FeesError(403, 'COLLECTOR_MISMATCH', 'Declared collector does not match your authority');
   const key = `${a.id}:${dealId}:${idem}`;
   const [dup] = await db.select().from(feeCollections).where(eq(feeCollections.idempotencyKey, key)).limit(1);
-  if (dup) return { collection: dup, duplicate: true };
+  if (dup) { if(money(dup.amount)!==amount||dup.payerUserId!==b.payerUserId) throw new FeesError(409,'IDEMPOTENCY_CONFLICT','Request key already used for another collection.'); return { collection: dup, duplicate: true }; }
   if (!b.payerUserId) throw new FeesError(400, 'PAYER_REQUIRED', 'payerUserId is required');
 
   return db.transaction(async (tx) => {
@@ -231,7 +242,7 @@ export async function recordCollection(a: Actor, dealId: string, b: any) {
     if (amount > totalOpen) throw new FeesError(409, 'OVERPAYMENT', `Amount exceeds outstanding balance (${fmt(totalOpen, cur)})`);
     const receipt = `RCP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const [col] = await tx.insert(feeCollections).values({
-      dealId, leaseId: dealId, propertyId: lease.propertyId, payerPartyType: 'TENANT', payerUserId: b.payerUserId, collectorPartyType: collectorType,
+      dealId, leaseId: dealId, propertyId: lease.propertyId, payerPartyType: targets[0]?.o.payerPartyType || 'TENANT', payerUserId: b.payerUserId, collectorPartyType: collectorType,
       collectorUserId: a.id, collectorOrganizationId: a.organizationId ?? null, amount: fmt(amount, cur), currency: cur,
       paymentMethod: b.paymentMethod || 'CASH', transactionReference: b.transactionReference, receiptNumber: receipt, idempotencyKey: key, notes: b.notes,
     }).returning();

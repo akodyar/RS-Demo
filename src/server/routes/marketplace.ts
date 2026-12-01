@@ -109,7 +109,7 @@ router.get('/listings/:id', async (req, res) => {
       .where(eq(listings.id, req.params.id))
       .limit(1);
 
-    if (!record) {
+    if (!record || (!FeatureFlags.BUY_SELL_ENABLED && record.listing.type !== 'FOR_RENT')) {
       return res.status(404).json({ error: 'Listing not found' });
     }
 
@@ -164,7 +164,8 @@ router.get('/companies/:id/listings', async (req, res) => {
     const conditions = [
       eq(listings.publisherCompanyId, req.params.id),
       eq(listings.status, 'PUBLISHED'),
-      eq(properties.verificationStatus, 'VERIFIED')
+      eq(properties.verificationStatus, 'VERIFIED'),
+      ...(!FeatureFlags.BUY_SELL_ENABLED ? [eq(listings.type, 'FOR_RENT')] : []),
     ];
 
     if (type && typeof type === 'string') {

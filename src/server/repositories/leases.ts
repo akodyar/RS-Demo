@@ -341,6 +341,7 @@ export class LeaseRepository {
 
       const { properties } = await import('../../db/schema.js');
       const [propertyRecord] = await tx.select().from(properties).where(eq(properties.id, propertyId)).limit(1);
+      if (propertyRecord?.rentalRoles) throw new Error('VALIDATION_ERROR: Use the rental workspace to create this contract.');
       const effectiveCurrency = currency || propertyRecord?.currency || 'IQD';
       if (!['IQD', 'USD'].includes(effectiveCurrency)) {
         throw new Error(`VALIDATION_ERROR: Unsupported currency '${effectiveCurrency}'. Must be IQD or USD.`);
@@ -501,11 +502,16 @@ export class LeaseRepository {
       return recordsToInsert;
   }
 
-  async activateLease(leaseId: string) {
+  async activateLease(leaseId: string, acceptedByTenantId?: string) {
     return await db.transaction(async (tx) => {
       // 0. Fetch lease to determine lock
       const [draftLease] = await tx.select().from(leases).where(eq(leases.id, leaseId)).limit(1);
       if (!draftLease) throw new Error("Lease not found");
+
+      if (draftLease.rentalFeeTerms) {
+        const [signer] = acceptedByTenantId ? await tx.select().from(leaseTenants).where(and(eq(leaseTenants.leaseId,leaseId),eq(leaseTenants.tenantId,acceptedByTenantId),eq(leaseTenants.isPrimary,true))).limit(1) : [];
+        if (!signer || draftLease.status !== LeaseStatus.PENDING_SIGNATURE) throw new Error('FORBIDDEN: The primary tenant must accept the approved rental contract.');
+      }
 
       // Fast fail if lease is pending owner approval or in an unactivatable state
       if (draftLease.status === LeaseStatus.PENDING_APPROVAL) {
@@ -657,11 +663,19 @@ export class LeaseRepository {
         });
       }
 
+      if (updatedLease.rentalFeeTerms) {
+        const {postProcessingFees} = await import('../services/rental-workflow.js');
+        await postProcessingFees(tx,{id:acceptedByTenantId!,roles:['TENANT']},updatedLease,'CONTRACT',updatedLease.id,Number(updatedLease.rentAmount),updatedLease.currency || 'IQD',new Date().toISOString());
+        // A whole-property advertisement must no longer be discoverable after signing.
+        const {listings} = await import('../../db/schema.js');
+        if (!updatedLease.unitId) await tx.update(listings).set({status:'PAUSED',updatedAt:new Date()}).where(and(eq(listings.propertyId,updatedLease.propertyId),eq(listings.type,'FOR_RENT'),eq(listings.status,'PUBLISHED')));
+      }
+
       return updatedLease;
     });
   }
 
-  async recordPayment(propertyId: string, leaseId: string, payerId: string, rentScheduleId: string | undefined, amount: number, paymentMethod: string, referenceNumber: string, collectorId?: string, currency?: string, options?: { allowConversion?: boolean }) {
+  async recordPayment(propertyId: string, leaseId: string, payerId: string, rentScheduleId: string | undefined, amount: number, paymentMethod: string, referenceNumber: string, collectorId?: string, currency?: string, options?: { allowConversion?: boolean; idempotencyKey?: string }) {
     return await db.transaction(async (tx) => {
       let paymentCurrency = currency;
 
@@ -677,6 +691,14 @@ export class LeaseRepository {
         }
         if (schedule.status === 'CANCELLED') {
           throw new Error("Cannot record payment for a CANCELLED rent schedule");
+        }
+        if (schedule.propertyId !== propertyId || schedule.leaseId !== leaseId || schedule.tenantId !== payerId) throw new Error('VALIDATION_ERROR: Payment must match rent schedule.');
+        if (options?.idempotencyKey) {
+          const [existing] = await tx.select().from(paymentRecords).where(eq(paymentRecords.idempotencyKey,options.idempotencyKey)).limit(1);
+          if (existing) {
+            if (existing.rentScheduleId !== rentScheduleId || Number(existing.amount)!==Number(amount)) throw new Error('VALIDATION_ERROR: Idempotency key reused with different payment.');
+            return existing;
+          }
         }
         targetSchedule = schedule;
         const scheduleCurrency = schedule.currency || 'IQD';
@@ -746,6 +768,7 @@ export class LeaseRepository {
         paymentMethod,
         referenceNumber,
         status: 'RECORDED',
+        idempotencyKey: options?.idempotencyKey,
         collectorId,
         recordedDate: new Date().toISOString()
       }).returning();
